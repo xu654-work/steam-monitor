@@ -1,6 +1,7 @@
 # steam-monitor pipeline
 
-Every 15 min CI polls the stable + beta win64 manifests. On a new build it
+CI polls the stable + beta win64 manifests every 15 min, and also runs when
+the workflow or resolver tools change. On a new build it
 downloads the DLLs, re-resolves all hook signatures from scratch, and
 publishes per-SHA TOMLs. Same entry schema as the legacy feed
 (`[FNV-hash] / name / rva / sig`), so the client only needs a URL swap.

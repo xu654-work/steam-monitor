@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/pattern.yml
+      - tools/fetch_client.py
+      - tools/resolve_patterns.py
+      - tools/resolve_ipc.py
 
 concurrency:
   group: pattern
