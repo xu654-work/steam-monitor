@@ -1,0 +1,214 @@
+name: Publish Pattern TOMLs
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: pattern
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  pattern:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # default persist-credentials: Publish pushes via the built-in token.
+
+      - name: Setup Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.x"
+
+      # DepotLicenseGate 靠调用关系推导，要用反汇编看 E8 目标；缺了它这条会
+      # 静默退化成「0 个候选」，整个 resolve 就卡在这里
+      - name: Install Python dependencies
+        run: pip install --disable-pip-version-check capstone
+
+      - name: Setup Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+
+      - name: Fetch client binaries
+        id: fetch
+        run: |
+          sha_of() { sha256sum "$1" | cut -d' ' -f1; }
+          # Additional entries must be present before a pattern TOML counts as
+          # complete, so a scheduled run backfills existing feeds if needed.
+          has_extra_entries() {
+            local f="pattern/steamclient/$1.toml"
+            [ -f "$f" ] || return 1
+            for hook in GetActiveBeta GetAppConfigValue SetActiveBeta KeyValues_SetString; do
+              grep -q "name = \"$hook\"" "$f" || return 1
+            done
+          }
+          PUBLISHED=$(ls pattern/steamui/*.toml 2>/dev/null | xargs -r -n1 basename -s .toml | sort -u | tr '\n' ' ')
+          for f in pattern/steamclient/*.toml; do
+            [ -e "$f" ] || continue
+            sha=$(basename -s .toml "$f")
+            # A steamclient build counts as published only with its IPC file:
+            # otherwise the old 24-entry set would mask the missing ipc/ TOML
+            # and fetch would keep reporting "already published".
+            if [ -f "ipc/steamclient/$sha.toml" ] && has_extra_entries "$sha"; then
+              PUBLISHED="$PUBLISHED $sha"
+            fi
+          done
+          set +e
+          python3 tools/fetch_client.py --out bins/ --channels stable beta --published-shas $PUBLISHED --versions-file pattern/versions.json
+          CODE=$?
+          set -e
+          # exit 2 = all SHAs published: files still written, downstream skips.
+          # exit 3 = no new binaries, but versions.json gained records for builds
+          # already published under another channel (stable and beta often point
+          # at the same build). Commit just that file and stop.
+          if [ "$CODE" -eq 2 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ "$CODE" -eq 3 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "versions_only=true" >> "$GITHUB_OUTPUT"
+          elif [ "$CODE" -ne 0 ]; then
+            exit "$CODE"
+          fi
+          CHANNELS=""
+          for channel in stable beta; do
+            if [ -f "bins/$channel/steamclient64.dll" ]; then
+              CHANNELS="$CHANNELS $channel"
+              echo "sha_sc_$channel=$(sha_of bins/$channel/steamclient64.dll)" >> "$GITHUB_OUTPUT"
+              echo "sha_sui_$channel=$(sha_of bins/$channel/SteamUI.dll)" >> "$GITHUB_OUTPUT"
+            fi
+          done
+          echo "channels=$CHANNELS" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve patterns + IPC
+        id: resolve
+        if: steps.fetch.outputs.skip != 'true'
+        run: |
+          : > skips.txt
+          CODE_ALL=0
+          for channel in ${STEPS_FETCH_OUTPUTS_CHANNELS}; do
+            set +e
+            python3 tools/resolve_patterns.py resolve \
+              --dll "bins/$channel/steamclient64.dll" --side steamclient \
+              --out-dir pattern/ > "resolve_sc_$channel.log" 2>&1
+            CODE_SC=$?
+            python3 tools/resolve_patterns.py resolve \
+              --dll "bins/$channel/SteamUI.dll" --side steamui \
+              --out-dir pattern/ > "resolve_sui_$channel.log" 2>&1
+            CODE_SUI=$?
+            python3 tools/resolve_ipc.py resolve \
+              --dll "bins/$channel/steamclient64.dll" --channel "$channel" \
+              --out-dir ipc/ > "resolve_ipc_$channel.log" 2>&1
+            CODE_IPC=$?
+            set -e
+            cat "resolve_sc_$channel.log" "resolve_sui_$channel.log" "resolve_ipc_$channel.log"
+            grep -E '^FAIL ' "resolve_sc_$channel.log" "resolve_sui_$channel.log" "resolve_ipc_$channel.log" >> skips.txt || true
+            if [ "$CODE_SC" -ne 0 ] || [ "$CODE_SUI" -ne 0 ] || [ "$CODE_IPC" -ne 0 ]; then
+              CODE_ALL=1
+            fi
+          done
+          echo "code=$CODE_ALL" >> "$GITHUB_OUTPUT"
+        env:
+          STEPS_FETCH_OUTPUTS_CHANNELS: ${{ steps.fetch.outputs.channels }}
+
+      - name: Commit version records
+        if: steps.fetch.outputs.versions_only == 'true'
+        env:
+          TZ: UTC
+        run: |
+          # 这批 build 早已以另一个通道发布过，pattern/ 与 ipc/ 都没有新增文件，
+          # 只有 versions.json 多了记录。单独提交它，让按版本号查询能对上。
+          python3 -c "import json; print(json.dumps({'versions': json.load(open('pattern/versions.json'))}))" > /tmp/readme_data.json
+          npx -y knap@0.4.2 render templates/readme.md \
+            --data /tmp/readme_data.json --output README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pattern/versions.json README.md
+          if git diff --cached --quiet; then
+            echo "versions.json unchanged, nothing to commit"
+            exit 0
+          fi
+          git commit -m "Record Steam build versions published under another channel"
+          git push
+
+      - name: File issue on unresolvable entries
+        if: steps.fetch.outputs.skip != 'true' && steps.resolve.outputs.code != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE_SC: ${{ steps.fetch.outputs.sha_sc_stable }}
+          STABLE_SUI: ${{ steps.fetch.outputs.sha_sui_stable }}
+          BETA_SC: ${{ steps.fetch.outputs.sha_sc_beta }}
+          BETA_SUI: ${{ steps.fetch.outputs.sha_sui_beta }}
+        run: |
+          # Fetch only downloads channels with unpublished SHAs; show the
+          # last-published stable build so the title stays a full fingerprint.
+          read STABLE_SC STABLE_SUI < <(python3 -c "
+          import json
+          v = json.load(open('pattern/versions.json'))
+          s = {k: d for k, d in v.items() if d.get('channel') == 'stable'}
+          if s:
+              d = s[max(s, key=int)]
+              print(d['steamclient64.dll'], d['SteamUI.dll'])
+          else:
+              print('', '')
+          ")
+          # One open issue per blocked SHA pair is enough; fresh logs live in
+          # the Actions run this issue body would link to anyway.
+          if gh issue list --state open --json title --jq '.[].title' \
+              | grep -qF "beta ${BETA_SC}/${BETA_SUI}"; then
+            echo "blocked issue for beta ${BETA_SC}/${BETA_SUI} already open, skipping"
+          else
+            {
+              echo "Full log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+              echo ""
+              echo "Nothing was published (block-on-failure). Triage the skipped entries by hand, then re-run with workflow_dispatch."
+              echo ""
+              cat skips.txt
+            } > issue_body.md
+            gh issue create \
+              --title "Pattern resolve blocked: stable ${STABLE_SC}/${STABLE_SUI}, beta ${BETA_SC}/${BETA_SUI}" \
+              --body-file issue_body.md
+          fi
+          # 建 issue 只是通知，不代表这次解析没问题：不显式失败的话，
+          # 建 issue 成功会把整个 run 染绿，失败被绿勾掩盖
+          echo "::error::resolve 存在未解析条目，本次未发布任何产物（见上方 FAIL 行与已归档 issue）"
+          exit 1
+
+      - name: Publish
+        if: steps.fetch.outputs.skip != 'true' && steps.resolve.outputs.code == '0'
+        env:
+          # README timestamps render in runner-local time; pin UTC.
+          TZ: UTC
+        run: |
+          python3 -c "import json; print(json.dumps({'versions': json.load(open('pattern/versions.json'))}))" > /tmp/readme_data.json
+          npx -y knap@0.4.2 render templates/readme.md \
+            --data /tmp/readme_data.json --output README.md
+          ver() { python3 -c "import json; print(json.load(open('bins/$1/versions.json'))['version'])" 2>/dev/null || echo skipped; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pattern/ ipc/ README.md
+          git commit -m "Update Steam rule patterns (stable $(ver stable), beta $(ver beta))"
+          git push
+
+      - name: Close stale blocked issues
+        if: steps.fetch.outputs.skip != 'true' && steps.resolve.outputs.code == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 放在 Publish 之后：走到这里说明解析、构建 TOML 与推送全部成功，
+          # pipeline 已经恢复。issue 里记的是被更新版本取代的旧构建，
+          # 它们的 TOML 永远不会再补发——原先按"标题里每个 SHA 都已发布"
+          # 判定，这类 issue 就永远关闭不了。这里改为恢复即收尾。
+          gh issue list --state open --search "Pattern resolve blocked in:title" \
+            --json number,title \
+            --jq '.[] | "\(.number)\t\(.title)"' | while IFS="$(printf '\t')" read -r num title; do
+            [ -n "$num" ] || continue
+            gh issue close "$num" \
+              --comment "本次解析与发布已恢复正常（run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}）。该 issue 记录的构建已被更新版本取代，不再补发，因此关闭。" || true
+          done
