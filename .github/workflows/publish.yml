@@ -1,4 +1,4 @@
-﻿name: Publish Pattern TOMLs
+name: Publish Pattern TOMLs
 
 on:
   schedule:
