@@ -1,4 +1,4 @@
-name: Publish Pattern TOMLs
+﻿name: Publish Pattern TOMLs
 
 on:
   schedule:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - .github/workflows/pattern.yml
+      - .github/workflows/publish.yml
       - tools/fetch_client.py
       - tools/resolve_patterns.py
       - tools/resolve_ipc.py
@@ -32,8 +32,8 @@ jobs:
         with:
           python-version: "3.x"
 
-      # DepotLicenseGate 靠调用关系推导，要用反汇编看 E8 目标；缺了它这条会
-      # 静默退化成「0 个候选」，整个 resolve 就卡在这里
+      # DepotLicenseGate 闈犺皟鐢ㄥ叧绯绘帹瀵硷紝瑕佺敤鍙嶆眹缂栫湅 E8 鐩爣锛涚己浜嗗畠杩欐潯浼?
+      # 闈欓粯閫€鍖栨垚銆? 涓€欓€夈€嶏紝鏁翠釜 resolve 灏卞崱鍦ㄨ繖閲?
       - name: Install Python dependencies
         run: pip install --disable-pip-version-check capstone
 
@@ -128,8 +128,8 @@ jobs:
         env:
           TZ: UTC
         run: |
-          # 这批 build 早已以另一个通道发布过，pattern/ 与 ipc/ 都没有新增文件，
-          # 只有 versions.json 多了记录。单独提交它，让按版本号查询能对上。
+          # 杩欐壒 build 鏃╁凡浠ュ彟涓€涓€氶亾鍙戝竷杩囷紝pattern/ 涓?ipc/ 閮芥病鏈夋柊澧炴枃浠讹紝
+          # 鍙湁 versions.json 澶氫簡璁板綍銆傚崟鐙彁浜ゅ畠锛岃鎸夌増鏈彿鏌ヨ鑳藉涓娿€?
           python3 -c "import json; print(json.dumps({'versions': json.load(open('pattern/versions.json'))}))" > /tmp/readme_data.json
           npx -y knap@0.4.2 render templates/readme.md \
             --data /tmp/readme_data.json --output README.md
@@ -181,9 +181,9 @@ jobs:
               --title "Pattern resolve blocked: stable ${STABLE_SC}/${STABLE_SUI}, beta ${BETA_SC}/${BETA_SUI}" \
               --body-file issue_body.md
           fi
-          # 建 issue 只是通知，不代表这次解析没问题：不显式失败的话，
-          # 建 issue 成功会把整个 run 染绿，失败被绿勾掩盖
-          echo "::error::resolve 存在未解析条目，本次未发布任何产物（见上方 FAIL 行与已归档 issue）"
+          # 寤?issue 鍙槸閫氱煡锛屼笉浠ｈ〃杩欐瑙ｆ瀽娌￠棶棰橈細涓嶆樉寮忓け璐ョ殑璇濓紝
+          # 寤?issue 鎴愬姛浼氭妸鏁翠釜 run 鏌撶豢锛屽け璐ヨ缁垮嬀鎺╃洊
+          echo "::error::resolve 瀛樺湪鏈В鏋愭潯鐩紝鏈鏈彂甯冧换浣曚骇鐗╋紙瑙佷笂鏂?FAIL 琛屼笌宸插綊妗?issue锛?
           exit 1
 
       - name: Publish
@@ -207,14 +207,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # 放在 Publish 之后：走到这里说明解析、构建 TOML 与推送全部成功，
-          # pipeline 已经恢复。issue 里记的是被更新版本取代的旧构建，
-          # 它们的 TOML 永远不会再补发——原先按"标题里每个 SHA 都已发布"
-          # 判定，这类 issue 就永远关闭不了。这里改为恢复即收尾。
+          # 鏀惧湪 Publish 涔嬪悗锛氳蛋鍒拌繖閲岃鏄庤В鏋愩€佹瀯寤?TOML 涓庢帹閫佸叏閮ㄦ垚鍔燂紝
+          # pipeline 宸茬粡鎭㈠銆俰ssue 閲岃鐨勬槸琚洿鏂扮増鏈彇浠ｇ殑鏃ф瀯寤猴紝
+          # 瀹冧滑鐨?TOML 姘歌繙涓嶄細鍐嶈ˉ鍙戔€斺€斿師鍏堟寜"鏍囬閲屾瘡涓?SHA 閮藉凡鍙戝竷"
+          # 鍒ゅ畾锛岃繖绫?issue 灏辨案杩滃叧闂笉浜嗐€傝繖閲屾敼涓烘仮澶嶅嵆鏀跺熬銆?
           gh issue list --state open --search "Pattern resolve blocked in:title" \
             --json number,title \
             --jq '.[] | "\(.number)\t\(.title)"' | while IFS="$(printf '\t')" read -r num title; do
             [ -n "$num" ] || continue
             gh issue close "$num" \
-              --comment "本次解析与发布已恢复正常（run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}）。该 issue 记录的构建已被更新版本取代，不再补发，因此关闭。" || true
+              --comment "鏈瑙ｆ瀽涓庡彂甯冨凡鎭㈠姝ｅ父锛坮un ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}锛夈€傝 issue 璁板綍鐨勬瀯寤哄凡琚洿鏂扮増鏈彇浠ｏ紝涓嶅啀琛ュ彂锛屽洜姝ゅ叧闂€? || true
           done
